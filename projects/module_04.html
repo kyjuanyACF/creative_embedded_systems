@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Module 4 Documentation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main>
+
+  <a class="back-link" href="../index.html">&larr; Back to Course Site</a>
+
+  <div class="kicker">Module 4 &middot; Tangible Notification System</div>
+  <h1>Sunrise - Sunset Princess Clock</h1>
+  <div class="meta">
+    Showcase: Dec 3rd, 2026 &nbsp;&middot;&nbsp; Documentation due: Dec 8th, 2026
+  </div>
+
+  <div class="doc-links">
+    <a class="doc-link" href="https://github.com/kyjuanyACF/creative_embedded_systems" target="_blank">GitHub repo + README &rarr;</a>
+  </div>
+
+  <section>
+    <h2>Summary</h2>
+    <p>This is a little princess clock that tells you when it&rsquo;s time to start winding down for the night. In the winter it gets dark so early that I lose track of time, so I wanted something that shows me when the sun actually sets.</p>
+    <p>Every day, the ESP32 looks up the real sunrise and sunset times for Barnard and checks them against the current time.</p>
+    <ul>
+      <li><strong>Day:</strong> the princess is awake and the screen shows tonight&rsquo;s bedtime (sunset) and the current time.</li>
+      <li><strong>Sunset:</strong> the sun sinks behind a castle, the stars come out, and the star wand on the servo waves.</li>
+      <li><strong>Night:</strong> the princess sleeps under the moon and the screen shows when she&rsquo;ll wake up (sunrise).</li>
+      <li><strong>Sunrise:</strong> the animation plays backwards, the screen says &ldquo;GOOD MORNING!&rdquo; and the wand goes back down.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Inspiration &amp; Motivations</h2>
+    <p>I was inspired by princess music boxes, the kind where you open the lid and a tiny dancer spins. I liked the idea of a small, cute bedtime moment, but started by the sunset instead of by opening a box. I swapped the dancer for a magic wand and went with a pink pixel-art look. I also made the princess Latina with wavy brown hair because I wanted her to look like me.</p>
+      <figure>
+        <img class="full-img" src="../media/module4.jpeg" alt="The LILYGO T-Display mounted on top of a white 3D-printed stand, with the SG90 servo and its custom horn visible through a window in the front of the stand" loading="lazy">
+        <figcaption>The T-Display on top of the stand, with the servo underneath.</figcaption>
+      </figure>
+  </section>
+
+  <section>
+    <h2>Technical Implementation</h2>
+
+    <h3>Hardware</h3>
+    <ul>
+      <li>LILYGO TTGO T-Display (ESP32)</li>
+      <li>USB-C cable</li>
+      <li>Servo Motor (SG90 microservo)</li>
+      <li>3 Jumper wires</li>
+      <li>3D Printed Case</li>
+      <li>Custom 3D-printed servo horn shaped like a star wand (modeled in Onshape)</li>
+    </ul>
+    <p>The servo plugs into pin 27, 5V and GND, and sits inside the stand with the T-Display on top. For the wand, I took the arrow servo horn from the class Onshape file and swapped the arrowhead for a star. I use the display's&rsquo;s two buttons for testing.</p>
+
+    <h3>Figuring Out the Time</h3>
+    <p>I started with just getting the time. I followed the Random Nerd Tutorials guide <a href="https://randomnerdtutorials.com/esp32-date-time-ntp-client-server-arduino/" target="_blank">ESP32 NTP Client-Server: Get Date and Time</a>, where the ESP32 connects to WiFi and gets the time from an internet time server. At first my clock was a couple of hours off because of the time zone numbers, so I switched to a New York time zone setting that also handles daylight saving on its own.</p>
+
+<script type="text/plain" class="code" data-file="module4.ino" data-lang="arduino" data-caption="Get the time from NTP using New York's time zone (switches for daylight saving automatically)">
+const char* TZ_NEW_YORK = "EST5EDT,M3.2.0,M11.1.0";
+
+configTzTime(TZ_NEW_YORK, "pool.ntp.org", "time.nist.gov");
+
+// wait until the time has synced
+bool timeIsValid() {
+  return time(nullptr) > 1700000000;
+}
+</script>
+
+    <h3Getting Sunrise and Sunset from a Web API</h3>
+    <p>Next, I used the code from Lab 5 (the ColorMind example) as a starting point to get today&rsquo;s sunrise and sunset from the <a href="https://sunrise-sunset.org/api" target="_blank">Sunrise Sunset API</a>. ColorMind used a POST request, but this one is a GET request because everything goes in the link: Barnard&rsquo;s location, the time zone and today&rsquo;s date. It checks the API once a day.</p>
+
+<script type="text/plain" class="code" data-file="module4.ino" data-lang="arduino" data-caption="Request today's sunrise and sunset for Barnard, then parse the JSON (like Lab 5)">
+String url = String("https://api.sunrise-sunset.org/json?lat=") + LATITUDE +
+             "&lng=" + LONGITUDE + "&formatted=0&tzid=America/New_York&date=" + dateStr;
+
+WiFiClientSecure client;
+client.setInsecure();
+HTTPClient http;
+http.begin(client, url);
+int code = http.GET();
+
+// Expected: {"results":{"sunrise":"2026-12-03T07:01:12-05:00","sunset":"2026-12-03T16:31:05-05:00",...},"status":"OK"}
+JSONVar json = JSON.parse(http.getString());
+parseIsoTime((const char*)json["results"]["sunrise"], sunriseTime);
+parseIsoTime((const char*)json["results"]["sunset"], sunsetTime);
+</script>
+
+    <p>The API sends the times as text, so I turn them into numbers (seconds since 1970) to match the clock. Then checking if it&rsquo;s night is easy:</p>
+
+<script type="text/plain" class="code" data-file="module4.ino" data-lang="arduino" data-caption="It's night if the current time is before sunrise or after sunset">
+bool isNightNow() {
+  time_t now = boxNow();   // real time (+ an offset while testing)
+  return now < sunriseTime || now >= sunsetTime;
+}
+</script>
+
+    <h3>Step 3: Pixel Art and Animations</h3>
+    <p>Once the time and API worked, I designed the pixel art: the princess, the castle, the sun and moon, and the little bedtime windows, all sized for the 240 &times; 135 screen. Then I used AI (Claude) to help turn my designs into animations and hook them up to the sunrise and sunset times. The princess blinks, clouds drift, hearts bounce, stars twinkle, and Z&rsquo;s float up while she sleeps.</p>
+    <p>When it hits sunrise or sunset, the sunset animation plays and the wand moves:</p>
+
+<script type="text/plain" class="code" data-file="module4.ino" data-lang="arduino" data-caption="When day turns to night (or back), play the transition and move the wand">
+bool night = isNightNow();
+if (night != showingNight) {
+  showingNight = night;
+  inTransition = true;        // play the sunset (or reverse sunrise) animation
+  transitionToNight = night;
+  transitionStart = millis();
+  if (night) {
+    castSpell(SUNSET_SPELL_MS);      // wand rises and waves a sleepy spell
+  } else {
+    servoMode = HOLD;
+    servoTarget = WAND_REST_ANGLE;   // wand slowly lowers
+  }
+}
+</script>
+
+    <h3>Moving the Servo Without Freezing the Screen</h3>
+    <p>I used the servo setup from the class demo. The demo moves the servo with <code>delay()</code>, but that froze my animations, so instead the wand moves one degree at a time while the screen keeps going. I also print the wand&rsquo;s angle to the Serial Monitor, which helped me figure out which angles fit the stand.</p>
+
+    <h3>Testing Buttons</h3>
+    <p>The showcase was during the day, so I needed a way to show the sunset and sunrise without waiting for it. The left button skips the clock to right after today&rsquo;s sunset, then to right after sunrise, then back to the real time. The right button makes the wand wave. I also made a plain version of the code that just shows the times as text, which made it way easier to fix the time and API parts.</p>
+  </section>
+
+  <section>
+    <h2>How It Came Together</h2>
+    <div class="photos">
+      <figure class="controller-video">
+        <img src="../media/module4-demo.gif" alt="Demo of the princess clock switching from day to night: the sun sets behind the castle on the screen while the star wand waves" loading="lazy">
+        <figcaption>Pressing the test button to skip to sunset.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+
+  <section>
+    <h2>Showcase Reflections</h2>
+    <p>The test button was really helpful, since the showcase was in the middle of the day. It let people see the whole sunset happen instead of just the day screen.</p>
+    <p>Building it one piece at a time also helped a lot. Doing the time first, then the API, then the art meant that when something broke, I knew where to look.</p>
+  </section>
+
+  <section>
+    <h2>Design Recommendations &amp; Next Steps</h2>
+    <ul>
+      <li>Add a real wind-up music box so a lullaby plays at sunset.</li>
+      <li>Make a jewelry-box case with a princess-hat lid instead of the stand.</li>
+      <li>Let you pick a bedtime a little after sunset, since winter sunsets are really early.</li>
+      <li>Show the real moon phase at night.</li>
+      <li>Make it easier to change the WiFi so it works anywhere, not just where I set it up.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <a href="../index.html">&larr; Back to Course Site</a>
+  </footer>
+
+</main>
+
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono&display=swap">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script>
+
+(function () {
+  const LANG_ALIASES = { arduino: 'cpp', ino: 'cpp', p5: 'javascript', 'p5.js': 'javascript', js: 'javascript', html: 'xml' };
+
+  function escapeHTML(str) {
+    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // Remove blank lines at the start/end and the shared indent, so pasted code lines up
+  function tidy(code) {
+    let lines = code.replace(/\t/g, '  ').split('\n');
+    while (lines.length && !lines[0].trim()) lines.shift();
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    const indents = lines.filter(l => l.trim()).map(l => l.match(/^ */)[0].length);
+    const cut = indents.length ? Math.min(...indents) : 0;
+    return lines.map(l => l.slice(cut)).join('\n');
+  }
+
+  function build(src) {
+    const code = tidy(src.textContent);
+    const label = src.dataset.lang || '';
+    const lang = LANG_ALIASES[label.toLowerCase()] || label.toLowerCase();
+
+    const fig = document.createElement('figure');
+    fig.className = 'snippet';
+
+    const lineCount = code.split('\n').length;
+    const numbers = Array.from({ length: lineCount }, (_, i) => i + 1).join('\n');
+
+    let highlighted = escapeHTML(code);
+    if (window.hljs) {
+      try {
+        highlighted = (lang && hljs.getLanguage(lang))
+          ? hljs.highlight(code, { language: lang }).value
+          : hljs.highlightAuto(code).value;
+      } catch (e) { /* fall back to plain text */ }
+    }
+
+    fig.innerHTML =
+      '<div class="snippet-head">' +
+        '<span class="snippet-dots"><i></i><i></i><i></i></span>' +
+        '<span class="snippet-file">' + escapeHTML(src.dataset.file || 'code') + '</span>' +
+        '<span class="snippet-lang">' + escapeHTML(label) + '</span>' +
+        '<button class="snippet-copy" type="button">copy</button>' +
+      '</div>' +
+      '<div class="snippet-body">' +
+        '<pre class="snippet-gutter" aria-hidden="true">' + numbers + '</pre>' +
+        '<pre><code>' + highlighted + '</code></pre>' +
+      '</div>' +
+      (src.dataset.caption ? '<figcaption>' + escapeHTML(src.dataset.caption) + '</figcaption>' : '');
+
+    const btn = fig.querySelector('.snippet-copy');
+    btn.addEventListener('click', () => {
+      navigator.clipboard.writeText(code).then(() => {
+        btn.textContent = 'copied!';
+        setTimeout(() => (btn.textContent = 'copy'), 1200);
+      });
+    });
+
+    src.replaceWith(fig);
+  }
+
+  function run() {
+    document.querySelectorAll('script[type="text/plain"].code').forEach(build);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
+  else run();
+})();
+
+</script>
+
+</body>
+</html>
