@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Final Project Documentation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main>
+
+  <a class="back-link" href="../index.html">&larr; Back to Course Site</a>
+
+  <div class="kicker">Final Project</div>
+  <h1>Light Sensing Bookmark</h1>
+  <div class="meta">
+    Documentation due: Dec 18th, 2026
+  </div>
+
+  <div class="doc-links">
+    <a class="doc-link" href="https://github.com/kyjuanyACF/esp32-light-sensor-bookmark" target="_blank">GitHub repo + README &rarr;</a>
+  </div>
+
+  <section>
+    <h2>Summary</h2>
+    <p>A bookmark that knows when you&rsquo;re reading. A light sensor in the tip of a 3D-printed leaf bookmark tells an ESP32 inside an apple-shaped enclosure when the book is open, so it can time reading sessions and keep track of streaks.</p>
+    <ul>
+      <li><strong>Book closed:</strong> the sensor is in the dark, so the bookworm (a blocky snake) falls asleep and Z&rsquo;s float up.</li>
+      <li><strong>Book open:</strong> light hits the sensor, the reading timer starts, and the snake inches in place.</li>
+      <li><strong>Book closed again:</strong> the screen shows a summary of the session, today&rsquo;s total and the streak.</li>
+      <li><strong>Finished a book:</strong> holding the left button counts the book and resets the book timer.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Inspiration &amp; Motivations</h2>
+    <p>I wanted to read more and keep track of how much I actually read. A bookmark is already in the book every time I read, so it made sense to put the sensor there. I went with an apple-shaped case because of the classic worm-in-an-apple, and a leaf for the bookmark so they look like they go together.</p>
+      <figure>
+        <img class="full-img" src="../media/final-project.jpeg" alt="The apple-shaped case holding the T-Display, with the leaf bookmark sticking out of a book" loading="lazy">
+        <figcaption>The apple case and the leaf bookmark.</figcaption>
+      </figure>
+  </section>
+
+  <section>
+    <h2>Technical Implementation</h2>
+
+    <h3>Hardware</h3>
+    <ul>
+      <li>LILYGO TTGO T-Display (ESP32)</li>
+      <li>Photoresistor</li>
+      <li>10k&Omega; resistor</li>
+      <li>Female-to-male jumper wires and tape</li>
+      <li>Small LiPo battery</li>
+      <li>3D-printed apple case and leaf bookmark (modeled in Onshape)</li>
+    </ul>
+    <p>The photoresistor and the resistor make a voltage divider: 3V &rarr; photoresistor &rarr; GPIO 32 &rarr; 10k&Omega; resistor &rarr; GND. The reading on pin 32 goes up in the light and down in the dark.</p>
+
+    <h3>What the Photoresistor Does</h3>
+    <p>A photoresistor (also called a light-dependent resistor, or LDR) is a resistor that changes with light. In the dark its resistance is very high, so very little electricity gets through. In bright light its resistance drops, so more gets through.</p>
+    <p>The ESP32 can&rsquo;t measure resistance directly, but it can measure voltage. That&rsquo;s what the 10k&Omega; resistor is for. The two resistors split the 3V between them, and pin 32 reads the voltage in the middle:</p>
+    <ul>
+      <li><strong>Dark (book closed):</strong> the photoresistor has high resistance, so most of the voltage is used up by it and pin 32 reads low (close to 0).</li>
+      <li><strong>Light (book open):</strong> the photoresistor has low resistance, so pin 32 reads higher (up to 4095).</li>
+    </ul>
+    <p>That&rsquo;s why the photoresistor is the heart of the project: it sits in the tip of the bookmark, so it&rsquo;s in the dark whenever the book is closed and in the light whenever it&rsquo;s open. The ESP32 just has to read one number to know if someone is reading.</p>
+
+    <h3>Open or Closed?</h3>
+    <p>I tested the sensor first with a small test sketch that just prints the reading. Inside a closed book, the reading jumped around between 0 and about 600, so a single cutoff kept flipping back and forth. I ended up using two numbers: the book counts as open once the reading reaches 850, and as closed once it drops under 650. The reading also has to stay there for a moment before it switches, so a shadow or a page turn doesn&rsquo;t end the session.</p>
+
+<script type="text/plain" class="code" data-file="Bookworm.ino" data-lang="arduino" data-caption="Two thresholds plus a short wait, so the open/closed state doesn't flicker">
+void updateLight() {
+  lightNow = readLight();
+  bool raw = lightNow >= (isLightRaw ? CLOSE_BELOW : OPEN_ABOVE);
+  if (raw != isLightRaw) { isLightRaw = raw; rawChangedAt = millis(); }
+  if (isLight != isLightRaw && millis() - rawChangedAt > STABLE_MS) isLight = isLightRaw;
+}
+</script>
+
+    <h3>Saving Battery with Deep Sleep</h3>
+    <p>A bookmark spends most of its time in a closed book, so it shouldn&rsquo;t drain the battery while nothing is happening. Normally the ESP32 runs its code nonstop and keeps the screen on, which uses a lot of power. Deep sleep is a mode where the ESP32 turns off almost everything (the processor, Wi-Fi and the screen) and only keeps a tiny timer running. It uses a very small fraction of the power it uses when awake.</p>
+    <p>The catch is that the ESP32 can&rsquo;t read the photoresistor while it&rsquo;s asleep. So Bookworm takes short naps:</p>
+    <ul>
+      <li>After the book has been closed for 30 seconds, the screen and backlight turn off and the ESP32 goes into deep sleep.</li>
+      <li>Every second, the timer wakes it up just long enough to read the photoresistor.</li>
+      <li>If the book is still closed, it goes straight back to sleep without turning the screen on.</li>
+      <li>If the book is open, it starts up fully and begins a reading session.</li>
+      <li>Pressing the right button also wakes it up.</li>
+    </ul>
+    <p>Waking up from deep sleep is like restarting, so the code has to check why it woke up. Anything that needs to survive a nap, like the stats, is saved to flash memory.</p>
+
+<script type="text/plain" class="code" data-file="Bookworm.ino" data-lang="arduino" data-caption="Woken up by the timer and the book is still closed? Go right back to sleep">
+esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+if (cause == ESP_SLEEP_WAKEUP_TIMER && readLight() < OPEN_ABOVE) deepNap(false);
+</script>
+
+    <h3>Using Only the Built-in Buttons</h3>
+    <p>I wanted to keep the enclosure minimal, so I didn&rsquo;t add any extra buttons or a joystick. Instead I played around with the two buttons already on the T-Display: left press, right press, left long press, right long press and pressing both. A bar fills along the bottom of the screen while you hold, so you know to keep holding.</p>
+    <ul>
+      <li><strong>Tap left:</strong> show stats</li>
+      <li><strong>Hold left:</strong> book finished</li>
+      <li><strong>Right:</strong> show stats, and wake the board when the screen is off</li>
+      <li><strong>Hold both for 5 seconds:</strong> reset all stats</li>
+    </ul>
+
+<script type="text/plain" class="code" data-file="Bookworm.ino" data-lang="arduino" data-caption="Tell a short press from a long press (the long press fires while you're still holding)">
+int readBtn(Btn& b) {
+  bool d = digitalRead(b.pin) == LOW;
+  int ev = 0;
+  if (d && !b.down) { b.at = millis(); b.fired = false; }
+  if (d && !b.fired && millis() - b.at >= HOLD_MS) { b.fired = true; ev = 2; }
+  if (!d && b.down && !b.fired) ev = 1;
+  b.down = d;
+  return ev;
+}
+</script>
+
+    <h3>The Snake</h3>
+    <p>I used AI (Claude) to help write the code and the animations. The bookworm is a blocky snake like the one from the Snake game. While I read, it scrunches its belly up and down in the middle of the screen, and when the book is closed it lies still with its eyes closed.</p>
+    <div class="photos">
+      <figure>
+        <img src="../media/final-snake-reading.gif" alt="Reading screen: a timer at the top and a green blocky snake arching its body up and down" loading="lazy">
+        <figcaption>Reading</figcaption>
+      </figure>
+      <figure>
+        <img src="../media/final-snake-sleeping.gif" alt="Sleeping screen: a green blocky snake lying flat with closed eyes while Z's float up" loading="lazy">
+        <figcaption>Asleep</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Challenges</h2>
+    <p>The hardest part was the enclosure. I didn&rsquo;t take the jumper wire headers on the ESP32 into account, so the board didn&rsquo;t fit and the apple no longer closed. The design center had limited hours, so I didn&rsquo;t have time to redesign and print a new one. I improvised and taped the apple together.</p>
+    <p>There also weren&rsquo;t any female-to-female jumper wires, so to wire the photoresistor and the 10k&Omega; resistor I used tape and female-to-male wires to connect them to the ESP32.</p>
+  </section>
+
+  <section>
+    <h2>How It Came Together</h2>
+    <div class="photos">
+      <figure class="controller-video">
+        <img src="../media/final-project-demo.gif" alt="Demo of pulling the leaf bookmark out of a book and the reading timer starting on the apple's screen" loading="lazy">
+        <figcaption>Pulling the bookmark out starts the reading timer.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Design Recommendations &amp; Next Steps</h2>
+    <ul>
+      <li>Redesign the enclosure to be a bit bigger so the board and its headers fit and the apple closes. I was worried it would be too heavy, but since the case is hollow and the filament is light, weight wasn&rsquo;t an issue.</li>
+      <li>Use female-to-female jumper wires (or solder) instead of tape for the sensor.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <a href="../index.html">&larr; Back to Course Site</a>
+  </footer>
+
+</main>
+
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono&display=swap">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script>
+
+(function () {
+  const LANG_ALIASES = { arduino: 'cpp', ino: 'cpp', p5: 'javascript', 'p5.js': 'javascript', js: 'javascript', html: 'xml' };
+
+  function escapeHTML(str) {
+    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // Remove blank lines at the start/end and the shared indent, so pasted code lines up
+  function tidy(code) {
+    let lines = code.replace(/\t/g, '  ').split('\n');
+    while (lines.length && !lines[0].trim()) lines.shift();
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    const indents = lines.filter(l => l.trim()).map(l => l.match(/^ */)[0].length);
+    const cut = indents.length ? Math.min(...indents) : 0;
+    return lines.map(l => l.slice(cut)).join('\n');
+  }
+
+  function build(src) {
+    const code = tidy(src.textContent);
+    const label = src.dataset.lang || '';
+    const lang = LANG_ALIASES[label.toLowerCase()] || label.toLowerCase();
+
+    const fig = document.createElement('figure');
+    fig.className = 'snippet';
+
+    const lineCount = code.split('\n').length;
+    const numbers = Array.from({ length: lineCount }, (_, i) => i + 1).join('\n');
+
+    let highlighted = escapeHTML(code);
+    if (window.hljs) {
+      try {
+        highlighted = (lang && hljs.getLanguage(lang))
+          ? hljs.highlight(code, { language: lang }).value
+          : hljs.highlightAuto(code).value;
+      } catch (e) { /* fall back to plain text */ }
+    }
+
+    fig.innerHTML =
+      '<div class="snippet-head">' +
+        '<span class="snippet-dots"><i></i><i></i><i></i></span>' +
+        '<span class="snippet-file">' + escapeHTML(src.dataset.file || 'code') + '</span>' +
+        '<span class="snippet-lang">' + escapeHTML(label) + '</span>' +
+        '<button class="snippet-copy" type="button">copy</button>' +
+      '</div>' +
+      '<div class="snippet-body">' +
+        '<pre class="snippet-gutter" aria-hidden="true">' + numbers + '</pre>' +
+        '<pre><code>' + highlighted + '</code></pre>' +
+      '</div>' +
+      (src.dataset.caption ? '<figcaption>' + escapeHTML(src.dataset.caption) + '</figcaption>' : '');
+
+    const btn = fig.querySelector('.snippet-copy');
+    btn.addEventListener('click', () => {
+      navigator.clipboard.writeText(code).then(() => {
+        btn.textContent = 'copied!';
+        setTimeout(() => (btn.textContent = 'copy'), 1200);
+      });
+    });
+
+    src.replaceWith(fig);
+  }
+
+  function run() {
+    document.querySelectorAll('script[type="text/plain"].code').forEach(build);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
+  else run();
+})();
+
+</script>
+
+</body>
+</html>
